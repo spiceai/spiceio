@@ -5,6 +5,6 @@
 # clippy. Dependabot (`rust-toolchain` ecosystem) proposes bumps; raising
 # `rust-version` in Cargo.toml is a separate, deliberate step (see there).
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
