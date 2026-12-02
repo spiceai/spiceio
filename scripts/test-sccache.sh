@@ -751,7 +751,7 @@ echo ""
 echo "[test] === cold build (populating cache) ==="
 rm -rf "$TEST_TARGET_DIR"
 COLD_START=$(date +%s)
-CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build 2>&1
+CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build --locked 2>&1
 COLD_SECS=$(( $(date +%s) - COLD_START ))
 report_metrics cold "$COLD_SECS"
 
@@ -761,7 +761,7 @@ echo ""
 echo "[test] === warm build (should hit cache) ==="
 rm -rf "$TEST_TARGET_DIR"
 WARM_START=$(date +%s)
-CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build 2>&1
+CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build --locked 2>&1
 WARM_SECS=$(( $(date +%s) - WARM_START ))
 report_metrics warm "$WARM_SECS"
 
@@ -813,7 +813,7 @@ verify_warm_or_retry() {
         echo "[test] retrying warm build once (shared NAS can flake one write under load)..."
         sccache --zero-stats 2>/dev/null || true
         rm -rf "$TEST_TARGET_DIR"
-        CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build 2>&1
+        CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build --locked 2>&1
         attempt=$((attempt + 1))
     done
 
@@ -853,7 +853,7 @@ run_sccache_builds() {
     rm -rf "$TEST_TARGET_DIR"
     local cold_start
     cold_start=$(date +%s)
-    CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build 2>&1
+    CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build --locked 2>&1
     report_metrics "${mode}-cold" "$(( $(date +%s) - cold_start ))"
 
     sccache --zero-stats 2>/dev/null || true
@@ -863,7 +863,7 @@ run_sccache_builds() {
     rm -rf "$TEST_TARGET_DIR"
     local warm_start
     warm_start=$(date +%s)
-    CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build 2>&1
+    CARGO_TARGET_DIR="$TEST_TARGET_DIR" cargo build --locked 2>&1
     report_metrics "${mode}-warm" "$(( $(date +%s) - warm_start ))"
 
     echo ""

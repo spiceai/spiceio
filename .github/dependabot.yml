@@ -24,3 +24,11 @@ updates:
       interval: 'weekly'
     cooldown:
       default-days: 7
+
+  # Bumps crates in Cargo.lock. Same 7-day cooldown as above.
+  - package-ecosystem: 'cargo'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 7
