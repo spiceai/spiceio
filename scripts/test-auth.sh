@@ -284,8 +284,14 @@ assert_eq "presigned URL for another key → 403" "403" "$(code_of "${URL/cli-sm
 echo "--- mc (minio-go: signed aws-chunked)"
 if command -v mc >/dev/null 2>&1; then
     export MC_CONFIG_DIR="${WORK}/mc"
-    mc alias set authtest "$ENDPOINT" "$KEY_A" "$SECRET_A" --api s3v4 --path on >/dev/null
-    mc alias set authbad "$ENDPOINT" "$KEY_A" "wrong-secret-wrong-secret" --api s3v4 --path on >/dev/null
+    # `mc alias set ALIAS URL KEY SECRET` parses a SECRET that starts with `-`
+    # as a flag. token_urlsafe can produce one. Prompt mode reads the key and
+    # secret from stdin, so the secret is never an argv word.
+    mc_alias_set() {
+        printf '%s\n%s\n' "$2" "$3" | mc alias set "$1" "$ENDPOINT" --api s3v4 --path on >/dev/null
+    }
+    mc_alias_set authtest "$KEY_A" "$SECRET_A"
+    mc_alias_set authbad "$KEY_A" "wrong-secret-wrong-secret"
     assert_ok "mc cp small" mc cp --quiet "${WORK}/small.txt" "authtest/${BUCKET}/${PREFIX}/mc-small.txt"
     assert_ok "mc cp 200 KB (several signed chunks)" mc cp --quiet "${WORK}/200k.bin" "authtest/${BUCKET}/${PREFIX}/mc-200k.bin"
     mc cat "authtest/${BUCKET}/${PREFIX}/mc-200k.bin" > "${WORK}/mc-200k.out" 2>/dev/null || true
