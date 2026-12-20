@@ -11,6 +11,7 @@ use crate::smb::{
 };
 use bytes::{BufMut, Bytes};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -108,18 +109,25 @@ async fn regression_cancelled_read_must_not_return_previous_objects_bytes() {
     assert_eq!(c.inflight(), 0);
 }
 
+/// Distinguishes temp dirs created in the same clock tick. macOS
+/// `SystemTime` advances in microseconds, so pid + timestamp alone collide
+/// when two tests start together.
+static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) struct TempDir(pub std::path::PathBuf);
 impl TempDir {
     pub(crate) fn new(name: &str) -> Self {
+        let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
         let p = std::env::temp_dir().join(format!(
-            "spiceio-audit-{name}-{}-{}",
+            "spiceio-audit-{name}-{}-{seq}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&p).unwrap();
+        // `create_dir` fails if the path exists; `create_dir_all` would share it.
+        std::fs::create_dir(&p).unwrap();
         Self(p)
     }
 }
@@ -127,6 +135,24 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn temp_dirs_created_together_are_unique() {
+    let dirs: Vec<TempDir> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..32)
+            .map(|_| scope.spawn(|| TempDir::new("uniq")))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut paths: Vec<_> = dirs.iter().map(|d| d.0.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!(
+        paths.len(),
+        dirs.len(),
+        "temp dir paths collided: {paths:?}"
+    );
 }
 
 #[tokio::test]
