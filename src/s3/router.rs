@@ -4,7 +4,8 @@
 //! CopyObject, DeleteObject, HeadObject, ListObjectsV1/V2, ListBuckets,
 //! MultipartUpload (create/upload-part/complete/abort/list-parts/list-uploads),
 //! GetBucketLocation, HeadBucket, CreateBucket, DeleteBucket,
-//! GetBucketVersioning, GetBucketAcl, PutBucketAcl, GetObjectAcl, PutObjectAcl,
+//! GetBucketVersioning, GetObjectLockConfiguration, GetBucketAcl, PutBucketAcl,
+//! GetObjectAcl, PutObjectAcl,
 //! GetBucketTagging, PutBucketTagging, DeleteBucketTagging,
 //! GetObjectTagging, PutObjectTagging, DeleteObjectTagging,
 //! OPTIONS (CORS preflight), and proper S3 error responses.
@@ -332,31 +333,21 @@ pub async fn handle_request(req: Request<Incoming>, state: &AppState) -> Respons
     // ── Bucket-level operations (no key) ────────────────────────────────
     if key.is_empty() {
         let resp = match *method {
-            Method::GET | Method::HEAD if has_query_flag(query, "location") => {
+            Method::HEAD if has_query_flag(query, "location") => {
                 handle_get_bucket_location(&state.region)
             }
-            Method::GET if has_query_flag(query, "versioning") => handle_get_bucket_versioning(),
-            Method::GET if has_query_flag(query, "acl") => handle_get_bucket_acl(),
+            Method::GET => route_bucket_get(state, query).await,
             Method::PUT if has_query_flag(query, "acl") => ok_empty(),
-            Method::GET if has_query_flag(query, "tagging") => handle_get_bucket_tagging(),
             Method::PUT if has_query_flag(query, "tagging") => ok_empty(),
             Method::DELETE if has_query_flag(query, "tagging") => ok_no_content(),
-            Method::GET if has_query_flag(query, "cors") => handle_get_bucket_cors(),
             Method::PUT if has_query_flag(query, "cors") => ok_empty(),
             Method::DELETE if has_query_flag(query, "cors") => ok_no_content(),
-            Method::GET if has_query_flag(query, "lifecycle") => handle_get_bucket_lifecycle(),
-            Method::GET if has_query_flag(query, "policy") => handle_get_bucket_policy(),
-            Method::GET if has_query_flag(query, "encryption") => handle_get_bucket_encryption(),
-            Method::GET if has_query_flag(query, "uploads") => {
-                handle_list_multipart_uploads(state, query).await
-            }
             Method::POST if has_query_flag(query, "delete") => {
                 match collect_body(body, declared_len).await {
                     Ok(body) => handle_delete_objects(body, state).await,
                     Err(resp) => *resp,
                 }
             }
-            Method::GET => handle_list_objects(state, query).await,
             Method::HEAD => head_bucket_response(&state.region),
             Method::PUT => ok_empty(),         // CreateBucket — noop
             Method::DELETE => ok_no_content(), // DeleteBucket — noop
@@ -885,6 +876,7 @@ const OBJECT_SUBRESOURCES: &[&str] = &[
     "legal-hold",
     "lifecycle",
     "location",
+    "object-lock",
     "partNumber",
     "policy",
     "restore",
@@ -3004,6 +2996,35 @@ async fn handle_list_multipart_uploads(state: &AppState, query: &str) -> Respons
 
 // ── Bucket-level stubs ──────────────────────────────────────────────────────
 
+/// Bucket GET dispatch. A query that names a subresource is not ListObjects:
+/// `mc cp` probes `?object-lock=` before an upload, and answering that as a
+/// listing walked the whole share.
+async fn route_bucket_get(state: &AppState, query: &str) -> Response<SpiceioBody> {
+    if has_query_flag(query, "location") {
+        handle_get_bucket_location(&state.region)
+    } else if has_query_flag(query, "versioning") {
+        handle_get_bucket_versioning()
+    } else if has_query_flag(query, "object-lock") {
+        handle_get_object_lock_configuration()
+    } else if has_query_flag(query, "acl") {
+        handle_get_bucket_acl()
+    } else if has_query_flag(query, "tagging") {
+        handle_get_bucket_tagging()
+    } else if has_query_flag(query, "cors") {
+        handle_get_bucket_cors()
+    } else if has_query_flag(query, "lifecycle") {
+        handle_get_bucket_lifecycle()
+    } else if has_query_flag(query, "policy") {
+        handle_get_bucket_policy()
+    } else if has_query_flag(query, "encryption") {
+        handle_get_bucket_encryption()
+    } else if has_query_flag(query, "uploads") {
+        handle_list_multipart_uploads(state, query).await
+    } else {
+        handle_list_objects(state, query).await
+    }
+}
+
 fn handle_get_bucket_location(region: &str) -> Response<SpiceioBody> {
     let mut w = XmlWriter::new();
     w.declaration();
@@ -3031,6 +3052,17 @@ fn handle_get_bucket_versioning() -> Response<SpiceioBody> {
     // Empty = versioning never enabled
     w.close("VersioningConfiguration");
     xml_response(StatusCode::OK, w.finish())
+}
+
+/// GetObjectLockConfiguration. Object Lock is not implemented, and S3 answers
+/// a bucket that never enabled it with this 404. Clients treat that as "no
+/// lock" and continue; a 500 makes them retry.
+fn handle_get_object_lock_configuration() -> Response<SpiceioBody> {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "ObjectLockConfigurationNotFoundError",
+        "Object Lock configuration does not exist for this bucket",
+    )
 }
 
 fn handle_get_bucket_acl() -> Response<SpiceioBody> {
@@ -4078,6 +4110,31 @@ mod tests {
 mod regression_router {
     use super::*;
     use crate::test_support::{error_reply, read_frame, state};
+
+    #[tokio::test]
+    async fn regression_object_lock_probe_must_not_list_the_bucket() {
+        // `mc cp` sends GET /bucket/?object-lock= before the upload. Answering
+        // that as ListObjects walks the share; the fake server never replies,
+        // so a listing would hang until the timeout.
+        let (state, mut server) = state().await;
+        let backend = tokio::spawn(async move {
+            let _ = read_frame(&mut server).await;
+        });
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            route_bucket_get(&state, "object-lock="),
+        )
+        .await
+        .expect("object-lock probe reached the backend");
+        backend.abort();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let xml = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            xml.contains("ObjectLockConfigurationNotFoundError"),
+            "object-lock probe returned {xml}"
+        );
+    }
 
     #[tokio::test]
     async fn regression_listing_new_prefix_must_include_acknowledged_pending_key() {
