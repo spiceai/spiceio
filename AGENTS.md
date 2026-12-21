@@ -38,7 +38,7 @@ make bench-listing BENCH_BUCKET=<bucket>  # ListObjectsV2 first-page cost by max
 
 ### Rust toolchain
 
-`rust-toolchain.toml` pins the compiler (currently 1.100.0) and is the only
+`rust-toolchain.toml` pins the compiler (currently 1.100.1) and is the only
 place the version is set: rustup selects it inside the repo, and `ci.yml` and
 `release.yml` read `channel` from it, so local `make ci`, CI, and the release
 artifact use the same rustc and clippy. Bump it there (Dependabot proposes
