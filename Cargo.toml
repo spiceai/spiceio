@@ -52,7 +52,7 @@ native-tls = { version = "0.2", features = ["alpn"] }
 tokio-native-tls = "0.3"
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 
 [[bench]]
 name = "crypto_bench"
