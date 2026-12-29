@@ -58,9 +58,10 @@ test-codesign-local:
 	cargo build --locked --bin spiceio
 	bash scripts/test-codesign-local.sh target/debug/spiceio
 
-# Setup-action download helper (no gh / curl-to-GitHub). Includes the
+# Setup action client defaults and offline release downloads. Includes the
 # two-server check that Authorization is not forwarded on a host change.
 test-setup-action:
+	bash .github/actions/setup/test-client-env.sh
 	bash .github/actions/setup/test-download-release.sh
 
 test-clean-unit:

@@ -52,10 +52,22 @@ jobs:
         # report's raw addresses can be symbolized offline against this exact
         # build: `atos -o spiceio.dSYM/Contents/Resources/DWARF/spiceio
         # -l <image base from the report> <addrs...>`.
+        shell: bash
         run: |
+          set -euo pipefail
           cd target/release
-          tar czf spiceio-${{ runner.os }}-${{ runner.arch }}.tar.gz spiceio spiceio.dSYM
-          shasum -a 256 spiceio-${{ runner.os }}-${{ runner.arch }}.tar.gz > spiceio-${{ runner.os }}-${{ runner.arch }}.tar.gz.sha256
+          archive="spiceio-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz"
+          # Cargo symlinks the dSYM into its build tree. Ship the bundle itself.
+          tar -chzf "$archive" spiceio spiceio.dSYM
+          unpacked=$(mktemp -d "$RUNNER_TEMP/spiceio-release.XXXXXX")
+          tar -xzf "$archive" -C "$unpacked"
+          binary=$(dwarfdump --uuid "$unpacked/spiceio" | awk '{print $2}')
+          symbols=$(dwarfdump --uuid "$unpacked/spiceio.dSYM" | awk '{print $2}')
+          if [[ -z "$binary" || "$binary" != "$symbols" ]]; then
+            echo "::error::Packaged debug symbols do not match the spiceio binary"
+            exit 1
+          fi
+          shasum -a 256 "$archive" > "$archive.sha256"
 
       - name: Upload release assets
         env:
