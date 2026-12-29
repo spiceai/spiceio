@@ -1,5 +1,7 @@
+use std::hint::black_box;
+
 use bytes::{Bytes, BytesMut};
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use spiceio::smb::protocol::*;
 
 fn bench_header_encode(c: &mut Criterion) {
