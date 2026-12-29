@@ -152,16 +152,20 @@ struct Inner {
 }
 
 impl Inner {
-    /// Mark `key` as most recently used, keeping the LRU index consistent.
-    fn touch(&mut self, key: &str) {
-        self.clock = self.clock.wrapping_add(1);
-        let used = self.clock;
-        let Some(e) = self.map.get_mut(key) else {
-            return;
-        };
-        let old = std::mem::replace(&mut e.used, used);
-        self.lru.remove(&old);
-        self.lru.insert(used, key.to_string());
+    /// Look up and touch in one hash probe. Move the index's existing key
+    /// to the new generation so hits never allocate a copy of the key.
+    fn get(&mut self, key: &str, etag: Option<&str>) -> Option<&Entry> {
+        let entry = self.map.get_mut(key)?;
+        if etag.is_some_and(|expected| entry.etag != expected) {
+            return None;
+        }
+        if entry.used != self.clock {
+            let owned = self.lru.remove(&entry.used).expect("missing LRU entry");
+            self.clock = self.clock.wrapping_add(1);
+            entry.used = self.clock;
+            self.lru.insert(entry.used, owned);
+        }
+        Some(entry)
     }
 
     /// Remove `key` from both halves, returning its size.
@@ -568,13 +572,11 @@ impl ObjectCache {
     /// L1 lookup by key, ignoring the immutable gate.
     fn get_any(&self, key: &str) -> Option<CachedObject> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let found = g.map.get(key).map(|e| CachedObject {
+        g.get(key, None).map(|e| CachedObject {
             etag: e.etag.clone(),
             last_modified: e.last_modified,
             body: e.body.clone(),
-        })?;
-        g.touch(key);
-        Some(found)
+        })
     }
 
     /// Pull an L2 hit into L1 so the next read skips the disk entirely.
@@ -592,11 +594,7 @@ impl ObjectCache {
     /// Lookup requiring etag match (S3-safe path after open/stat).
     pub fn get_if_etag(&self, key: &str, etag: &str) -> Option<Bytes> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let body = match g.map.get(key) {
-            Some(e) if e.etag == etag => e.body.clone(),
-            _ => return None,
-        };
-        g.touch(key);
+        let body = g.get(key, Some(etag))?.body.clone();
         drop(g);
         self.note_hit(body.len() as u64);
         Some(body)
@@ -622,15 +620,7 @@ impl ObjectCache {
         if !self.immutable {
             return None;
         }
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let found = g.map.get(key).map(|e| CachedObject {
-            etag: e.etag.clone(),
-            last_modified: e.last_modified,
-            body: e.body.clone(),
-        });
-        let hit = found?;
-        g.touch(key);
-        drop(g);
+        let hit = self.get_any(key)?;
         self.note_hit(hit.body.len() as u64);
         Some(hit)
     }
@@ -1031,6 +1021,21 @@ mod tests {
         c.note_miss();
         let (hits, misses, bytes) = c.stats();
         assert_eq!((hits, misses, bytes), (2, 1, 10));
+    }
+
+    #[test]
+    fn repeated_immutable_hits_refresh_lru_but_etag_mismatches_do_not() {
+        let c = ObjectCache::new(true, 1024, 1024, 2);
+        c.insert("a", "e", 0, Bytes::new());
+        c.insert("b", "e", 0, Bytes::new());
+        for _ in 0..3 {
+            assert!(c.get_by_key("a").is_some());
+        }
+        assert!(c.get_if_etag("b", "stale").is_none());
+        c.insert("c", "e", 0, Bytes::new());
+        assert!(c.contains_key("a"));
+        assert!(!c.contains_key("b"));
+        c.assert_consistent();
     }
 
     #[test]

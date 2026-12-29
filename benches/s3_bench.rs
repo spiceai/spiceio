@@ -7,8 +7,10 @@ use bytes::Bytes;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use spiceio::s3::auth::{Authenticator, ChunkSigning, Mode, PayloadAuth, PayloadPlan};
 use spiceio::s3::headers::{RangeSpec, parse_http_date, parse_range};
+use spiceio::s3::object_cache::ObjectCache;
 use spiceio::s3::request_body::{Framing, RequestBody};
 use spiceio::s3::sigv4::{self, CanonicalRequest};
+use spiceio::s3::writeback::WriteBack;
 use spiceio::s3::xml::{
     XmlWriter, epoch_to_http_date, epoch_to_iso8601, extract_element, extract_sections,
 };
@@ -339,8 +341,47 @@ fn bench_request_body(c: &mut Criterion) {
     g.finish();
 }
 
+/// The two lookups a warm immutable GET makes before building the response.
+/// Use a shared allocation for the body: serving a hit only clones its handle.
+fn bench_immutable_hit(c: &mut Criterion) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let wb = WriteBack::new(true, 1 << 30);
+    let mut group = c.benchmark_group("immutable_hit");
+    for count in [512, 16_384] {
+        let cache = ObjectCache::new(true, 1 << 30, 1 << 20, count);
+        let body = Bytes::from(vec![0; 8192]);
+        let keys: Vec<_> = (0..count)
+            .map(|i| {
+                let key = format!("sccache/a/b/c/{i:064x}");
+                cache.insert(&key, "1234567890abcdef", 1, body.clone());
+                key
+            })
+            .collect();
+        group.throughput(Throughput::Elements(count as u64));
+        group.bench_function(count.to_string(), |b| {
+            b.iter(|| {
+                rt.block_on(async {
+                    // An odd stride visits every key in the power-of-two set.
+                    for i in 0..count {
+                        let key = &keys[(i * 7919) % count];
+                        let hit = match wb.pending_object(key).await {
+                            Some(pending) => pending,
+                            None => cache.lookup_key(key).await.unwrap(),
+                        };
+                        black_box(hit);
+                    }
+                })
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_immutable_hit,
     bench_auth_check,
     bench_request_body,
     bench_xml_writer_list_response,
