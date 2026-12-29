@@ -41,6 +41,13 @@ inputs:
       setting: measured 23x read throughput against revalidating every hit.
     required: false
     default: "false"
+  sccache-defaults:
+    description: >
+      With immutable-objects enabled, default to Git worktree cache sharing
+      (Rust on sccache 0.23+) and caching incremental Rust builds (0.20+).
+      Existing job settings take precedence. Set "false" to leave both alone.
+    required: false
+    default: "true"
   cache-bytes:
     description: >
       SPICEIO_OBJECT_CACHE_BYTES — max resident bytes for the GET body cache.
@@ -186,6 +193,7 @@ runs:
         SPICEIO_BIND: ${{ inputs.bind }}
         SPICEIO_SMB_CONNECTIONS: ${{ inputs.connections }}
         IMMUTABLE_OBJECTS: ${{ inputs.immutable-objects }}
+        INPUT_SCCACHE_DEFAULTS: ${{ inputs.sccache-defaults }}
         CACHE_BYTES: ${{ inputs.cache-bytes }}
         WRITE_BACK: ${{ inputs.write-back }}
         SPILL_DIR: ${{ inputs.spill-dir }}
@@ -333,18 +341,7 @@ runs:
                 echo "spiceio ready at $ENDPOINT (PID $PID)"
                 echo "endpoint=$ENDPOINT" >> "$GITHUB_OUTPUT"
                 echo "pid=$PID" >> "$GITHUB_OUTPUT"
-                # Export for subsequent steps so they do not hard-code a port
-                # that auto-increment may have moved. SCCACHE_ENDPOINT only:
-                # it is tool-scoped and affects nothing but sccache.
-                echo "SCCACHE_ENDPOINT=$ENDPOINT" >> "$GITHUB_ENV"
-                # AWS_ENDPOINT_URL is the AWS SDK's *global* endpoint override,
-                # not an aws-cli setting, so exporting it job-wide redirects
-                # every SDK client the job later runs — including a runtime
-                # fetching public s3:// fixtures — at this SMB-backed proxy.
-                # Opt-in; see the input description and issue #38.
-                case "$(printf '%s' "$EXPORT_AWS_ENDPOINT" | tr '[:upper:]' '[:lower:]')" in
-                  1|true|yes) echo "AWS_ENDPOINT_URL=$ENDPOINT" >> "$GITHUB_ENV" ;;
-                esac
+                bash "${GITHUB_ACTION_PATH}/export-client-env.sh" "$ENDPOINT"
                 exit 0
               fi
             fi

@@ -120,6 +120,30 @@ already written to the disk spill is replayed on the next start. Reads, listings
 copies all stay consistent with what was acknowledged; see
 [Write-back](#write-back) below.
 
+### GitHub Actions and sccache
+
+For a content-addressed build cache, set `immutable-objects: "true"` on the
+[setup action](.github/actions/setup/action.yml). The action exports the
+actual `SCCACHE_ENDPOINT` after the proxy is ready. Install and configure
+sccache separately, before or after this step.
+
+The following defaults apply to later steps in immutable jobs.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `SCCACHE_BASEDIRS_GIT_ROOT` | `1` | Share cache entries across Git checkout paths (Rust on sccache 0.23+). Skipped when `SCCACHE_BASEDIRS` is set. |
+| `SCCACHE_ALLOW_INCREMENTAL` | `cache` | Cache incremental Rust compilations on sccache 0.20+. Cargo's incremental setting stays unchanged. |
+
+The action preserves existing values of both variables. Set
+`sccache-defaults: "false"` to skip both defaults while keeping immutable
+reads. Mutable jobs leave both variables alone.
+
+An incremental hit restores the compiled output but leaves local incremental
+state untouched, so the next edit can take longer to rebuild. For runners
+with identical system toolchains, you can also set `SCCACHE_CACHE_PROC_MACROS=1`
+in the job environment (sccache 0.22+). See
+[sccache's Rust caveats](https://github.com/mozilla/sccache/blob/v0.23.0/docs/Rust.md).
+
 ## Configuration
 
 All configuration is via environment variables:
