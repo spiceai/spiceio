@@ -245,6 +245,10 @@ impl Drop for MutationGuard<'_> {
 /// Queue of writes acknowledged to the client but not yet on the backend.
 pub struct WriteBack {
     inner: Mutex<Inner>,
+    /// Mirrors !inner.pending.is_empty(), published under the queue lock.
+    /// GET and HEAD can skip the async mutex when there is no write to
+    /// shadow the cache. Even a zero-byte write must set this.
+    has_pending: AtomicBool,
     mutations: std::sync::Mutex<HashMap<String, Weak<KeyMutation>>>,
     /// Wakes an idle flusher when work arrives.
     work: Notify,
@@ -296,6 +300,7 @@ impl WriteBack {
             progress: Notify::new(),
             max_bytes: max_bytes.max(1),
             enabled,
+            has_pending: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             flush_waiters: AtomicUsize::new(0),
             accepted: AtomicU64::new(0),
@@ -413,7 +418,7 @@ impl WriteBack {
     /// Atomic snapshot of the pending generation, including its body. A cache
     /// entry with the same key may describe an older, already flushed version.
     pub async fn pending_object(&self, key: &str) -> Option<super::object_cache::CachedObject> {
-        if !self.enabled {
+        if !self.has_pending.load(Ordering::Acquire) {
             return None;
         }
         let g = self.inner.lock().await;
@@ -438,6 +443,17 @@ impl WriteBack {
             self.rejected.load(Ordering::Relaxed),
             self.retries.load(Ordering::Relaxed),
         )
+    }
+
+    /// Retire a generation while still holding the queue lock, so a
+    /// concurrent enqueue cannot have its presence flag cleared by us.
+    fn remove_pending(&self, inner: &mut Inner, key: &str) {
+        if let Some(p) = inner.pending.remove(key) {
+            inner.bytes = inner.bytes.saturating_sub(p.body.len() as u64);
+            if inner.pending.is_empty() {
+                self.has_pending.store(false, Ordering::Release);
+            }
+        }
     }
 
     /// Take ownership of a write, to be flushed in the background.
@@ -490,6 +506,7 @@ impl WriteBack {
             }
             None => g.queue.push_back(key.to_string()),
         }
+        self.has_pending.store(true, Ordering::Release);
         drop(g);
         self.accepted.fetch_add(1, Ordering::Relaxed);
         self.work.notify_one();
@@ -501,7 +518,7 @@ impl WriteBack {
     /// GET and HEAD use this to decide that the cache — not a stat — is the
     /// authority for this key right now.
     pub async fn pending_meta(&self, key: &str) -> Option<(String, u64, u64)> {
-        if !self.enabled {
+        if !self.has_pending.load(Ordering::Acquire) {
             return None;
         }
         let g = self.inner.lock().await;
@@ -550,9 +567,7 @@ impl WriteBack {
                 match g.pending.get(key) {
                     None => return,
                     Some(p) if !p.flushing => {
-                        let len = p.body.len() as u64;
-                        g.pending.remove(key);
-                        g.bytes = g.bytes.saturating_sub(len);
+                        self.remove_pending(&mut g, key);
                         // The key may still sit in `queue`; a flusher that pops
                         // it finds no entry and moves on.
                         return;
@@ -779,9 +794,7 @@ impl WriteBack {
             p.flushing = false;
             let superseded = p.seq != seq;
             if ok && !superseded {
-                let len = p.body.len() as u64;
-                g.pending.remove(key);
-                g.bytes = g.bytes.saturating_sub(len);
+                self.remove_pending(&mut g, key);
             } else {
                 g.queue.push_back(key.to_string());
             }
@@ -1273,6 +1286,36 @@ mod tests {
         assert!(!w.backlog_urgent().await);
         w.enqueue("b", "e", 1, Bytes::from(vec![b'x'; 1])).await;
         assert!(w.backlog_urgent().await, "half the ceiling is urgent");
+    }
+
+    #[tokio::test]
+    async fn pending_reads_skip_the_lock_only_when_empty() {
+        let w = wb();
+        // Hold the mutex so these reads would block if they tried to lock it.
+        let check_empty = async || {
+            let _guard = w.inner.lock().await;
+            assert!(w.pending_object("k").await.is_none());
+            assert!(w.pending_meta("k").await.is_none());
+        };
+        tokio::time::timeout(Duration::from_secs(1), check_empty())
+            .await
+            .unwrap();
+        assert!(w.enqueue("a", "e", 1, Bytes::from_static(b"x")).await);
+        assert!(w.enqueue("k", "empty", 2, Bytes::new()).await);
+        w.cancel("a").await;
+        assert_eq!(w.pending_object("k").await.unwrap().etag, "empty");
+        let claim = w.claim().await.unwrap();
+        assert_eq!(w.pending_meta("k").await.unwrap().2, 0);
+        w.complete("k", claim.seq, true).await;
+        tokio::time::timeout(Duration::from_secs(1), check_empty())
+            .await
+            .unwrap();
+        assert!(w.enqueue("k", "new", 3, Bytes::new()).await);
+        assert_eq!(w.pending_meta("k").await.unwrap().0, "new");
+        w.cancel("k").await;
+        tokio::time::timeout(Duration::from_secs(1), check_empty())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
