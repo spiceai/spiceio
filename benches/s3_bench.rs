@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
+use std::hint::black_box;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
-use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use spiceio::s3::auth::{Authenticator, ChunkSigning, Mode, PayloadAuth, PayloadPlan};
 use spiceio::s3::headers::{RangeSpec, parse_http_date, parse_range};
 use spiceio::s3::request_body::{Framing, RequestBody};
