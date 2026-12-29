@@ -41,8 +41,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
 
       # `runner` is not available in job-level env. RUNNER_NAME is set on
       # the runner; skip the export if empty so spiceio uses hostname.
@@ -260,48 +258,3 @@ jobs:
             target/release/spiceio
             target/release/spiceio.dSYM
           if-no-files-found: error
-
-      - name: Build both immutable benchmark revisions
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/baseline"
-          git archive "$BASE_SHA" | tar -xf - -C "$RUNNER_TEMP/baseline"
-          (cd "$RUNNER_TEMP/baseline" && cargo build --locked --release --bin spiceio)
-          cargo build --locked --release --features loadgen --bin spiceio-loadgen
-
-      - name: Compare immutable cache performance on the NAS
-        timeout-minutes: 25
-        env:
-          SPICEIO_SMB_SERVER: ${{ vars.SPICEIO_SMB_SERVER || '192.168.3.148' }}
-          SPICEIO_SMB_USER: ${{ vars.SPICEIO_SMB_USER || 'runner' }}
-          SPICEIO_SMB_PASS: ${{ secrets.SMB_PASSWORD }}
-          SPICEIO_SMB_SHARE: ${{ vars.SPICEIO_SMB_SHARE || 'ai_platform_dev' }}
-          BENCH_IMMUTABLE: '1'
-          BENCH_PASSES: cached writeback
-          BENCH_CONCURRENCY: '32'
-          BENCH_OBJECTS: '512'
-          BENCH_OPS_PER_WORKER: '16'
-        run: |
-          export LOADGEN_BIN="$PWD/target/release/spiceio-loadgen"
-          for rep in 1 2 3; do
-            for arm in baseline candidate; do
-              export BENCH_LABEL="$arm-$rep" BENCH_OUT="$RUNNER_TEMP/results/$arm-$rep"
-              export SPICEIO_BIN="$PWD/target/release/spiceio"
-              if [[ "$arm" == baseline ]]; then
-                export SPICEIO_BIN="$RUNNER_TEMP/baseline/target/release/spiceio"
-              fi
-              echo "Measuring $BENCH_LABEL"
-              ./scripts/bench-sccache.sh >"$RUNNER_TEMP/benchmark.log" 2>&1
-              python3 - <<'PY'
-          import glob, json, os
-          for mode in ("cached", "writeback"):
-              path, = glob.glob(f"{os.environ['BENCH_OUT']}/*/{mode}-c32.json")
-              with open(path) as f:
-                  phases = json.load(f)["phases"]
-              assert len(phases) == 6
-              for p in phases:
-                  print("RESULT", os.environ["BENCH_LABEL"], mode, p["phase"], p["ops_per_sec"], p["latency_us"]["p99"], p["latency_us"]["p999"], sum(p["errors"].values()))
-          PY
-            done
-          done
