@@ -358,7 +358,7 @@ mod tests {
     fn block_on<F: Future>(fut: F) -> F::Output {
         let waker = std::task::Waker::noop();
         let mut cx = Context::from_waker(waker);
-        let mut fut = Box::pin(fut);
+        let mut fut = std::pin::pin!(fut);
         loop {
             if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
                 return out;
