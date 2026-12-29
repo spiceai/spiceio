@@ -62,7 +62,7 @@ rc=$?
 set -e
 [[ "$rc" -ne 0 ]] || fail "missing asset download succeeded"
 [[ "$rc" -ne 127 ]] || fail "missing gh still exits 127"
-printf '%s\n' "$out" | grep -q 'gh is not on PATH' || fail "error did not name gh: $out"
+[[ "$out" == *'gh is not on PATH'* ]] || fail "error did not name gh: $out"
 
 # No gh, curl writes the two assets, script exits 0.
 mkdir -p "$tmp/bin-ok" "$tmp/ok"
