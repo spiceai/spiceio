@@ -1,0 +1,4 @@
+# Clippy checks the entire lockfile. Tokio 1.55 needs windows-link 0.101,
+# while mio via windows-sys 0.61 needs 0.2. The clippy target in Makefile
+# verifies that neither version enters either macOS dependency tree.
+allowed-duplicate-crates = ["windows-link"]

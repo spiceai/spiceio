@@ -22,6 +22,11 @@ fmt-check:
 
 clippy:
 	cargo clippy --locked --all-targets --all-features -- -D warnings -D clippy::all -D clippy::cargo -A clippy::cargo-common-metadata
+	@tree="$$(cargo tree --locked --all-features --prefix none \
+		--target aarch64-apple-darwin --target x86_64-apple-darwin)" || exit 1; \
+	case "$$tree" in *"windows-link v"*) \
+		echo "windows-link reached macOS; revisit clippy.toml" >&2; exit 1 ;; \
+	esac
 
 doc:
 	RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
