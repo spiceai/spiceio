@@ -78,7 +78,7 @@ jobs:
         run: cargo check --locked --all-targets --all-features
 
       - name: Run clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings -D clippy::all -D clippy::cargo -A clippy::cargo-common-metadata
+        run: make clippy
 
       - name: Check rustdoc
         run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
